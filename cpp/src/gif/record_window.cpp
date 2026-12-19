@@ -26,7 +26,6 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
-#include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMimeData>
@@ -101,7 +100,8 @@ GifRecordWindow::GifRecordWindow(const QRect &capture_rect, QObject *parent) : Q
 }
 
 bool GifRecordWindow::video_busy() const {
-    return save_dialog_ || pending_video_ || video_->active() || (countdown_action_ && record_toolbar_ && record_toolbar_->get_recording_mode() == "mp4");
+    return playback_->exporting() || save_dialog_ || pending_video_ || video_->active() ||
+           (countdown_action_ && record_toolbar_ && record_toolbar_->get_recording_mode() == "mp4");
 }
 
 bool GifRecordWindow::overlay_visible() const { return overlay_ && overlay_->isVisible(); }
@@ -337,8 +337,18 @@ void GifRecordWindow::on_record_stop() {
     }
     if (recorder_->state() != RecordState::RECORDING && recorder_->state() != RecordState::PAUSED) return;
 
+    if (stop_pending_) return;
+    stop_pending_ = true;
     show_stop_progress();
+    connect(recorder_, &FrameRecorder::stop_finished, this, &GifRecordWindow::on_stop_finished, Qt::UniqueConnection);
+    recorder_->stop_async();
+}
 
+void GifRecordWindow::on_stop_finished() {
+    if (!stop_pending_) return;
+    stop_pending_ = false;
+    dismiss_stop_progress();
+    if (!recorder_ || !overlay_ || !record_toolbar_) return;
     auto &frames = recorder_->frames();
     const auto store = recorder_->store();
     if (store) log_info(T("停止录制, 共 {frame_count} 帧, store=有", {{"frame_count", static_cast<qlonglong>(frames.size())}}), "GIF");
@@ -346,11 +356,11 @@ void GifRecordWindow::on_record_stop() {
 
     if (store && store->frame_count() == 0) {
         log_warning(T("FrameStore 为空"), "GIF");
-        show_warning_dialog(nullptr, gif_tr("Recording error"), gif_tr("The recording is empty. Please record again."));
         // Back to an operable overlay and toolbar instead of the red pass-through state.
         overlay_->set_recording(false);
         overlay_->set_mode(OverlayMode::RESIZE);
         record_toolbar_->reset_state();
+        show_warning_dialog(record_toolbar_, gif_tr("Recording error"), gif_tr("The recording is empty. Please record again."));
         return;
     }
     if (frames.empty()) {
@@ -364,25 +374,17 @@ void GifRecordWindow::on_record_stop() {
 }
 
 void GifRecordWindow::show_stop_progress() {
-    auto *bar = new WaitBar;
-    bar->set_progress(0, 0);
-    bar->center_on(rect_.center());
+    stop_bar_ = new WaitBar;
+    stop_bar_->set_progress(0, 0);
+    stop_bar_->center_on(rect_.center());
+    stop_bar_->show_after(400);
+}
 
-    // stop_async + stop_finished wait for the capture thread to exit.
-    QEventLoop loop;
-    const auto connection = connect(recorder_, &FrameRecorder::stop_finished, &loop, &QEventLoop::quit);
-    recorder_->stop_async();
-
-    // The bar shows after about 400 ms so capture has stopped and it is not recorded.
-    bar->show_after(400);
-
-    loop.exec();
-
-    disconnect(connection);
-    bar->set_progress(1, 1);
-    bar->dismiss();
-    QApplication::processEvents();
-    bar->deleteLater();
+void GifRecordWindow::dismiss_stop_progress() {
+    if (!stop_bar_) return;
+    stop_bar_->dismiss();
+    stop_bar_->deleteLater();
+    stop_bar_ = nullptr;
 }
 
 void GifRecordWindow::on_pause_toggled(bool paused) {
@@ -684,6 +686,10 @@ void GifRecordWindow::on_rerecord() {
 // ── Closing ──
 
 void GifRecordWindow::close_all() {
+    if (playback_->exporting()) {
+        playback_->close_after_export();
+        return;
+    }
     cancel_countdown();
     release_timer_.stop();
     if (!recorder_) return;
@@ -702,6 +708,8 @@ void GifRecordWindow::close_all() {
         video_->stop();
         return;
     }
+    stop_pending_ = false;
+    dismiss_stop_progress();
     log_info(T("关闭 GIF 窗口"), "GIF");
 
     // Queued recorder signals must not reach a destroyed toolbar.

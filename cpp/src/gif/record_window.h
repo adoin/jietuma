@@ -22,6 +22,7 @@ class GifDrawingView;
 class PlaybackController;
 class RecordToolbar;
 class VideoRecorder;
+class WaitBar;
 struct FrameData;
 
 enum class AppState {
@@ -70,6 +71,8 @@ private:
     void on_record_stop();
     // A frameless progress bar, shown late so it is not recorded at the end.
     void show_stop_progress();
+    void dismiss_stop_progress();
+    void on_stop_finished();
     void on_pause_toggled(bool paused);
     void begin_countdown(std::function<void()> action);
     void advance_countdown();
@@ -102,6 +105,8 @@ private:
     QRect rect_;
     AppState state_ = AppState::IDLE;
     FrameRecorder *recorder_ = nullptr;
+    QPointer<WaitBar> stop_bar_;
+    bool stop_pending_ = false;
     VideoRecorder *video_ = nullptr;
     bool close_after_video_ = false;
     QPointer<QFileDialog> save_dialog_;

@@ -46,6 +46,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QKeyEvent>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -1511,8 +1512,15 @@ void PinWindow::save_animation() {
     if (file_path.isEmpty()) return;
     if (QFileInfo(file_path).suffix().isEmpty()) file_path += "." + suffix;
     // The dialog has asked about replacing it.
-    QFile::remove(file_path);
-    if (QFile::copy(source.path(), file_path)) log_info(T("保存成功: {file_path}", {{"file_path", file_path}}), "PinWindow");
+    QFile input(source.path());
+    QSaveFile output(file_path);
+    bool saved = input.open(QIODevice::ReadOnly) && output.open(QIODevice::WriteOnly);
+    while (saved && !input.atEnd()) {
+        const auto chunk = input.read(1024 * 1024);
+        saved = !chunk.isEmpty() && output.write(chunk) == chunk.size();
+    }
+    input.close();
+    if (saved && output.commit()) log_info(T("保存成功: {file_path}", {{"file_path", file_path}}), "PinWindow");
     else log_error(T("保存失败: {file_path}", {{"file_path", file_path}}), "PinWindow");
 }
 

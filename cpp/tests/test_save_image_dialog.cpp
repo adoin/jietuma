@@ -141,6 +141,17 @@ private slots:
         QVERIFY(SaveService::encode_image(QImage(70000, 1, QImage::Format_RGB32), "JPG").isEmpty());
     }
 
+    void failedEncodePreservesExistingFile() {
+        const auto path = dir_.filePath("existing.png");
+        QFile existing(path);
+        QVERIFY(existing.open(QIODevice::WriteOnly));
+        QCOMPARE(existing.write("existing contents"), qint64(17));
+        existing.close();
+        QVERIFY(!SaveService::save_qimage_to_path(noisy_image(), path, "unsupported-format"));
+        QVERIFY(existing.open(QIODevice::ReadOnly));
+        QCOMPARE(existing.readAll(), QByteArray("existing contents"));
+    }
+
     // Expected values come from encode_image at each quality, searched here one by one.
     void encodeWithinFindsTheHighestQualityThatFits() {
         const auto image = noisy_image();

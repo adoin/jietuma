@@ -8,8 +8,10 @@
 //! 帧差分见 [`crate::frame_diff`]：只编码变化区域，未变化像素标记为透明。
 //! 所有帧共享一个全局 palette，用于消除逐帧独立调色板造成的颜色抖动。
 
-use std::fs::File;
-use std::io::BufWriter;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use color_quant::NeuQuant;
@@ -64,7 +66,7 @@ pub struct GifExportOptions {
     pub speed_multiplier: f32,
 }
 
-/// 单张 sprite（RGBA32，尺寸 w×h）
+/// 单张 sprite（预乘 alpha 的 RGBA32，尺寸 w×h）
 pub struct Sprite {
     pub data: Vec<u8>,
     pub w: u32,
@@ -94,6 +96,48 @@ pub struct CursorInfo {
 ///
 /// 返回 false 表示取消
 pub type ProgressCallback = Box<dyn Fn(usize, usize) -> bool + Send>;
+
+// 临时文件与目标同目录，只有完整写入后才用一次改名替换目标。
+struct PendingGif(PathBuf);
+
+impl PendingGif {
+    fn create(target: &Path) -> io::Result<(Self, File)> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        if target.file_name().is_none() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = target.with_file_name(format!(".jietuba-gif-{}-{id}.tmp", std::process::id()));
+            if path == target {
+                continue;
+            }
+            match File::create_new(&path) {
+                Ok(file) => return Ok((Self(path), file)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn commit(mut self, target: &Path) -> io::Result<()> {
+        fs::rename(&self.0, target)?;
+        self.0.clear();
+        Ok(())
+    }
+}
+
+impl Drop for PendingGif {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+}
+
+fn finish_encoding<W: Write>(encoder: GifLowEncoder<W>) -> io::Result<()> {
+    encoder.into_inner()?.flush()
+}
 
 /// 导出 GIF
 ///
@@ -154,7 +198,8 @@ pub fn export_gif(
     )?;
 
     // ── gif crate 编码器（固定全局调色板 + 帧差分） ──
-    let file = File::create(&opts.path).map_err(|e| format!("create file: {e}"))?;
+    let target = Path::new(&opts.path);
+    let (pending, file) = PendingGif::create(target).map_err(|e| format!("create file: {e}"))?;
     let writer = BufWriter::with_capacity(256 * 1024, file); // 256KB 写缓冲
     let mut encoder = GifLowEncoder::new(
         writer,
@@ -279,7 +324,11 @@ pub fn export_gif(
         // 本批次内存在此作用域结束后释放
     }
 
-    Ok(())
+    finish_encoding(encoder).map_err(|e| format!("finish GIF: {e}"))?;
+    if store.is_cancelled() {
+        return Err("cancelled".into());
+    }
+    pending.commit(target).map_err(|e| format!("save GIF: {e}"))
 }
 
 /// GIF 延迟的下限（厘秒）：小于 2 的延迟会被多数播放器按 10 播放。
@@ -461,7 +510,7 @@ fn rgb_to_rgba(rgb: &[u8], w: u32, h: u32) -> Vec<u8> {
     rgba
 }
 
-/// 将 sprite (RGBA32, sw×sh) 叠加到 dst (RGBA32, dw×dh) 的 (ox, oy) 位置。
+/// 将 sprite（预乘 alpha 的 RGBA32, sw×sh）叠加到不透明的 dst (RGBA32, dw×dh) 的 (ox, oy) 位置。
 ///
 /// - 自动裁剪超出 dst 边界的部分
 /// - 跳过 alpha=0 像素
@@ -502,10 +551,12 @@ fn alpha_blend_sprite(
                 dst[d_off + 2] = src[s_off + 2];
                 dst[d_off + 3] = 255;
             } else {
+                // 预乘 alpha：src 已乘过 sa，只给底色乘剩余的覆盖率
                 let da = 255 - sa;
-                dst[d_off]     = ((src[s_off]     as u32 * sa + dst[d_off]     as u32 * da) / 255) as u8;
-                dst[d_off + 1] = ((src[s_off + 1] as u32 * sa + dst[d_off + 1] as u32 * da) / 255) as u8;
-                dst[d_off + 2] = ((src[s_off + 2] as u32 * sa + dst[d_off + 2] as u32 * da) / 255) as u8;
+                for c in 0..3 {
+                    let value = src[s_off + c] as u32 + (dst[d_off + c] as u32 * da + 127) / 255;
+                    dst[d_off + c] = value.min(255) as u8;
+                }
                 dst[d_off + 3] = 255;
             }
         }
@@ -548,10 +599,24 @@ mod tests {
     #[test]
     fn test_blend_sprite_half_alpha() {
         let mut dst = vec![0,0,0,255]; // 1×1 黑色
-        let src = vec![255,255,255,128]; // 白色半透明
+        let src = vec![128,128,128,128]; // 白色半透明，预乘后
         alpha_blend_sprite(&mut dst, 1, 1, &src, 1, 1, 0, 0);
-        assert_eq!(dst[0], 128); // (255*128)/255 ≈ 128
+        assert_eq!(dst[0], 128);
         assert_eq!(dst[3], 255);
+    }
+
+    #[test]
+    fn faint_white_on_white_stays_white() {
+        // 光标抗锯齿边缘、点击波纹：白色 alpha 60 叠在白底上看不出来，不能变成灰斑
+        let mut dst = vec![255,255,255,255];
+        let src = vec![60,60,60,60];
+        alpha_blend_sprite(&mut dst, 1, 1, &src, 1, 1, 0, 0);
+        assert_eq!(&dst[..], &[255,255,255,255]);
+        // 半透明黑叠白：按覆盖率变暗，不会被二次乘暗
+        let mut dst = vec![255,255,255,255];
+        let src = vec![0,0,0,128];
+        alpha_blend_sprite(&mut dst, 1, 1, &src, 1, 1, 0, 0);
+        assert_eq!(dst[0], 127);
     }
 
     #[test]
@@ -670,6 +735,58 @@ mod tests {
             store.push_rgb(&rgb, ts).unwrap();
         }
         store
+    }
+
+    #[test]
+    fn cancelled_export_preserves_existing_file() {
+        let dir = std::env::temp_dir().join(format!("jietuba_gif_cancel_{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("existing.gif");
+        fs::write(&path, b"original").unwrap();
+        let opts = GifExportOptions {
+            path: path.to_string_lossy().into_owned(), width: 0, height: 0, repeat: 0,
+            frame_start: 0, frame_end: 0, cursor_sprites: None, cursor_infos: None, speed_multiplier: 1.0,
+        };
+        let store = store_with_timestamps(&[0, 100]);
+        let result = export_gif(&store, &opts, Some(Box::new(|_, _| false)));
+        let contents = fs::read(&path).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let lock = File::options().read(true).share_mode(0).open(&path).unwrap();
+            assert!(export_gif(&store, &opts, None).is_err());
+            drop(lock);
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        }
+        export_gif(&store, &opts, None).unwrap();
+        let saved = fs::read(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+        assert_eq!(result.unwrap_err(), "cancelled");
+        assert!(contents == b"original", "cancelled export replaced 8 bytes with {} bytes", contents.len());
+        assert!(saved.starts_with(b"GIF89a") && saved.ends_with(&[0x3b]));
+    }
+
+    #[test]
+    fn finish_reports_trailer_and_flush_errors() {
+        struct FailAtEnd(bool);
+        impl Write for FailAtEnd {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.0 && bytes == [0x3b] {
+                    return Err(io::Error::other("trailer"));
+                }
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::other("flush"))
+            }
+        }
+        for (trailer, error) in [(true, "trailer"), (false, "flush")] {
+            let encoder = GifLowEncoder::new(FailAtEnd(trailer), 1, 1, &[]).unwrap();
+            assert_eq!(finish_encoding(encoder).unwrap_err().to_string(), error);
+        }
     }
 
     /// 导出后回读，返回每帧延迟（厘秒）和合成后的画面

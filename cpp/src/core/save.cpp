@@ -11,6 +11,7 @@
 #include <QPainter>
 #include <QPageLayout>
 #include <QPdfWriter>
+#include <QSaveFile>
 #include <QThreadPool>
 #include <QDebug>
 #include <QRunnable>
@@ -100,19 +101,41 @@ QImage SaveService::flatten_for_pdf(const QImage &image) {
     painter.end();
     return flattened;
 }
+namespace {
+class PdfOutput final : public QIODevice {
+public:
+    explicit PdfOutput(QIODevice &destination) : destination_(destination) { open(WriteOnly | Unbuffered); }
+    bool failed() const { return failed_; }
+private:
+    qint64 readData(char *, qint64) override { return -1; }
+    qint64 writeData(const char *data, qint64 size) override {
+        if (failed_ || destination_.write(data, size) != size) {
+            failed_ = true;
+            return -1;
+        }
+        return size;
+    }
+    QIODevice &destination_;
+    bool failed_ = false;
+};
+}
+
 bool SaveService::save_pdf(const QImage &image, QIODevice *device, int dpi) {
     const auto flattened = flatten_for_pdf(image);
-    QPdfWriter writer(device);
+    if (flattened.isNull() || !device || !device->isWritable()) return false;
+    PdfOutput output(*device);
+    QPdfWriter writer(&output);
     dpi = std::max(72, dpi);
     writer.setResolution(dpi);
     writer.setPageSize(QPageSize(QSizeF(flattened.width() * 72.0 / dpi, flattened.height() * 72.0 / dpi), QPageSize::Point, "Screenshot"));
     writer.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout::Point);
     writer.setCreator(QStringLiteral(JTM_DISPLAY_NAME));
     QPainter painter(&writer);
+    if (!painter.isActive()) return false;
     painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    painter.setRenderHint(QPainter::LosslessImageRendering);
     painter.drawImage(QRectF(0, 0, writer.width(), writer.height()), flattened, QRectF(0, 0, flattened.width(), flattened.height()));
-    painter.end();
-    return true;
+    return painter.end() && !output.failed();
 }
 bool SaveService::save_qimage_to_path(const QImage &image, const QString &path, QString format, int dpi, int quality) {
     if (image.isNull()) return false;
@@ -121,14 +144,13 @@ bool SaveService::save_qimage_to_path(const QImage &image, const QString &path, 
         format = dot < 0 ? "PNG" : QFileInfo(path).fileName().mid(dot);
     }
     format = normalize_format(format);
-    if (format == "PDF") {
-        QFile file(path);
-        const bool success = file.open(QIODevice::WriteOnly) && save_pdf(image, &file, dpi);
-        file.close();
-        if (!success) cleanup_failed_placeholder(path);
-        return success;
-    }
-    const bool success = image.save(path, format.toLatin1().constData(), format_has_quality(format) ? quality : -1);
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    const bool success = file.open(QIODevice::WriteOnly)
+        && (format == "PDF" ? save_pdf(image, &file, dpi)
+                            : image.save(&file, format.toLatin1().constData(), format_has_quality(format) ? quality : -1))
+        && file.commit();
+    if (!success && file.isOpen()) file.cancelWriting();
     if (!success) cleanup_failed_placeholder(path);
     return success;
 }
