@@ -15,7 +15,12 @@ const COMPRESS_THRESHOLD: usize = 100 * 1024;
 /// 读一条记录要的列，顺序与 item_from_row 对应
 const ITEM_COLUMNS: &str = "id, title, content, html_content, content_type, image_id, thumbnail, is_pinned, \
                             paste_count, source_app, char_count, created_at, updated_at, COALESCE(sub_kind, ''), group_id, \
-                            EXISTS(SELECT 1 FROM clipboard_metadata m WHERE m.item_id = clipboard.id)";
+                            EXISTS(SELECT 1 FROM clipboard_metadata m WHERE m.item_id = clipboard.id), last_copied_at, \
+                            CASE WHEN keep_short = 0 AND is_pinned = 0 AND group_id IS NULL AND title IS NULL \
+                              AND NOT EXISTS(SELECT 1 FROM clipboard_metadata m WHERE m.item_id = clipboard.id) \
+                              AND length(content) = short_digits AND content NOT GLOB '*[^0-9]*' \
+                              AND ((short_digits = 6 AND paste_count <= 1) OR (short_digits = 4 AND paste_count = 1)) \
+                            THEN short_activity + 1296000 END";
 
 /// 历史的显示顺序，要和按类型取页的两个索引的排序列一致
 const HISTORY_ORDER: &str = "ORDER BY is_pinned DESC, item_order DESC";
@@ -50,6 +55,27 @@ const TOP_ORDER: &str = "(SELECT COALESCE(MAX(item_order), 0) + 1000 FROM clipbo
 
 /// 既没置顶、也没加入分组的条目：一键清理和超出条数上限时只删这些
 const UNPROTECTED: &str = "is_pinned = 0 AND group_id IS NULL";
+const SHORT_NUMBER_IDLE_SECONDS: i64 = 15 * 24 * 60 * 60;
+
+fn text_key(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let windows_path = text.replace('/', "\\");
+    let paths = text_kind::paths(&windows_path);
+    let normalized = if paths.is_empty() {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        paths.join("\n")
+    };
+    format!("{:x}", Sha256::digest(normalized.as_bytes()))
+}
+
+fn short_digits(text: &str, policy: u8) -> i64 {
+    match text.len() {
+        6 if policy >= 1 && text.bytes().all(|b| b.is_ascii_digit()) => 6,
+        4 if policy >= 2 && text.bytes().all(|b| b.is_ascii_digit()) => 4,
+        _ => 0,
+    }
+}
 
 fn now() -> i64 {
     chrono::Local::now().timestamp()
@@ -73,6 +99,8 @@ fn item_from_row(row: &rusqlite::Row) -> rusqlite::Result<PyClipboardItem> {
         sub_kind: row.get(13)?,
         group_id: row.get(14)?,
         has_metadata: row.get::<_, i64>(15)? != 0,
+        last_copied_at: row.get(16)?,
+        short_expires_at: row.get(17)?,
     })
 }
 
@@ -233,6 +261,7 @@ impl OrderScope {
 pub struct Database {
     conn: Connection,
     db_path: String,
+    short_policy: u8,
 }
 
 impl Database {
@@ -243,6 +272,9 @@ impl Database {
         conn.create_scalar_function("jietuba_casefold", 1, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
             Ok(ctx.get::<String>(0)?.to_lowercase())
         }).map_err(|e| format!("初始化搜索失败: {e}"))?;
+        conn.create_scalar_function("jietuba_text_key", 1, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
+            Ok(text_key(&ctx.get::<String>(0)?))
+        }).map_err(|e| format!("初始化文本去重失败: {e}"))?;
         // 搜索按 Unicode 忽略大小写，SQLite 自带的 LIKE 和 lower() 只认 ASCII；第二个参数由调用方用 fold_needle 转好
         conn.create_scalar_function("contains_folded", 2, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
             // 借用 SQLite 里的字节，不把每行正文复制成 String
@@ -276,6 +308,11 @@ impl Database {
         add_column_if_missing(&conn, "clipboard", "title", "TEXT")?;
         // NULL 表示还没判；旧版本写进来的行也是 NULL，每次打开库补判
         add_column_if_missing(&conn, "clipboard", "sub_kind", "TEXT")?;
+        add_column_if_missing(&conn, "clipboard", "text_key", "TEXT")?;
+        add_column_if_missing(&conn, "clipboard", "last_copied_at", "INTEGER")?;
+        add_column_if_missing(&conn, "clipboard", "short_activity", "INTEGER")?;
+        add_column_if_missing(&conn, "clipboard", "short_digits", "INTEGER NOT NULL DEFAULT 0")?;
+        add_column_if_missing(&conn, "clipboard", "keep_short", "INTEGER NOT NULL DEFAULT 0")?;
 
         // 一次复制的每个剪贴板格式存一行原始数据，event_id 就是 clipboard.id
         conn.execute(
@@ -315,6 +352,8 @@ impl Database {
             "CREATE INDEX IF NOT EXISTS idx_formats_event ON clipboard_formats(event_id);
              CREATE INDEX IF NOT EXISTS idx_clipboard_order ON clipboard(is_pinned DESC, item_order DESC);
              CREATE INDEX IF NOT EXISTS idx_clipboard_content ON clipboard(content);
+             CREATE INDEX IF NOT EXISTS idx_clipboard_text_key ON clipboard(text_key) WHERE content_type = 'text';
+             CREATE INDEX IF NOT EXISTS idx_clipboard_short_activity ON clipboard(short_activity) WHERE short_activity IS NOT NULL;
              CREATE INDEX IF NOT EXISTS idx_clipboard_group ON clipboard(group_id);
              CREATE INDEX IF NOT EXISTS idx_clipboard_image_id ON clipboard(image_id);
              CREATE INDEX IF NOT EXISTS idx_clipboard_kind_order ON clipboard(content_type, is_pinned DESC, item_order DESC);
@@ -344,9 +383,12 @@ impl Database {
         let db = Self {
             conn,
             db_path: db_path.to_string(),
+            short_policy: 0,
         };
         db.upgrade_filter_groups()?;
         db.fill_sub_kinds()?;
+        db.conn.execute("UPDATE clipboard SET text_key = jietuba_text_key(content) WHERE content_type = 'text' AND text_key IS NULL", [])
+            .map_err(|e| format!("建立文本去重索引失败: {e}"))?;
         Ok(db)
     }
 
@@ -452,8 +494,8 @@ impl Database {
         self.conn.execute(
             &format!(
                 "INSERT INTO clipboard (title, content, html_content, content_type, image_id, thumbnail, item_order,
-                 is_pinned, paste_count, source_app, char_count, created_at, updated_at, sub_kind)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, {TOP_ORDER}, ?7, ?8, ?9, ?10, ?11, ?11, ?12)"
+                 is_pinned, paste_count, source_app, char_count, created_at, updated_at, sub_kind, text_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, {TOP_ORDER}, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13)"
             ),
             params![
                 &item.title,
@@ -468,6 +510,7 @@ impl Database {
                 item.content.chars().count() as i64,
                 now,
                 &sub_kind,
+                (item.content_type == "text").then(|| text_key(&item.content)),
             ],
         ).map_err(|e| format!("插入失败: {}", e))?;
         Ok(self.conn.last_insert_rowid())
@@ -673,7 +716,7 @@ impl Database {
         let new_state = if current == 0 { 1 } else { 0 };
 
         self.conn.execute(
-            "UPDATE clipboard SET is_pinned = ?, updated_at = ? WHERE id = ?",
+            "UPDATE clipboard SET is_pinned = ?1, updated_at = ?2, keep_short = CASE WHEN ?1 AND short_activity IS NOT NULL THEN 1 ELSE keep_short END WHERE id = ?3",
             params![new_state, now(), id]
         ).map_err(|e| format!("更新失败: {}", e))?;
 
@@ -815,7 +858,7 @@ impl Database {
             }
         }
         self.conn.execute(
-            "UPDATE clipboard SET group_id = ?, updated_at = ? WHERE id = ?",
+            "UPDATE clipboard SET group_id = ?1, updated_at = ?2, keep_short = CASE WHEN ?1 IS NOT NULL AND short_activity IS NOT NULL THEN 1 ELSE keep_short END WHERE id = ?3",
             params![group_id, now(), item_id],
         ).map_err(|e| format!("移动到分组失败: {}", e))?;
         Ok(())
@@ -860,7 +903,9 @@ impl Database {
     /// 增加粘贴次数，返回新的次数；记录不存在时返回 0
     pub fn increment_paste_count(&self, id: i64) -> Result<i64, String> {
         self.conn.query_row(
-            "UPDATE clipboard SET paste_count = paste_count + 1, updated_at = ?1 WHERE id = ?2 RETURNING paste_count",
+            "UPDATE clipboard SET paste_count = paste_count + 1, updated_at = MAX(updated_at, ?1),
+                 short_activity = CASE WHEN short_activity IS NOT NULL THEN MAX(short_activity, ?1) END
+                 WHERE id = ?2 RETURNING paste_count",
             params![now(), id],
             |row| row.get(0),
         )
@@ -1029,7 +1074,9 @@ impl Database {
         // 原始格式连同取色标记一起删了，子类型只按新内容重判
         tx.execute(
             "UPDATE clipboard SET title = ?, content = ?, html_content = NULL, char_count = ?, updated_at = ?,
-             sub_kind = CASE content_type WHEN 'text' THEN ? WHEN 'file' THEN ? ELSE sub_kind END WHERE id = ?",
+             sub_kind = CASE content_type WHEN 'text' THEN ? WHEN 'file' THEN ? ELSE sub_kind END,
+             text_key = CASE WHEN content_type = 'text' THEN jietuba_text_key(?2) END,
+             short_activity = NULL, short_digits = 0 WHERE id = ?",
             params![
                 title,
                 content,
@@ -1094,6 +1141,73 @@ impl Database {
         Ok(())
     }
 
+    /// Update the existing history entry while keeping its identity and user metadata.
+    /// Explicitly titled copies are independent saved entries.
+    fn store_text_capture(&self, item: &PyClipboardItem) -> Result<i64, String> {
+        let key = text_key(&item.content);
+        let activity = now();
+        let digits = short_digits(&item.content, self.short_policy);
+        let predicate = "content_type = 'text' AND title IS NULL AND
+            (text_key = ?1 OR text_key IS NULL) AND jietuba_text_key(content) = ?1";
+        let protected = "is_pinned OR group_id IS NOT NULL OR keep_short OR
+            EXISTS(SELECT 1 FROM clipboard_metadata m WHERE m.item_id = clipboard.id)";
+        let existing: Option<i64> = self.conn.query_row(
+            &format!("SELECT id FROM clipboard WHERE {predicate}
+                      ORDER BY ({protected}) DESC, updated_at DESC, id DESC LIMIT 1"),
+            [&key], |row| row.get(0),
+        ).optional().map_err(|e| e.to_string())?;
+
+        let id = if let Some(id) = existing {
+            // Keep distinct saved/grouped records. Only redundant ordinary history rows can go.
+            self.conn.execute(
+                &format!("UPDATE clipboard SET paste_count =
+                          (SELECT SUM(paste_count) FROM clipboard WHERE {predicate}
+                           AND (id = ?2 OR NOT ({protected}))) WHERE id = ?2"),
+                params![key, id],
+            ).map_err(|e| e.to_string())?;
+            self.conn.execute(
+                &format!("DELETE FROM clipboard WHERE {predicate} AND id != ?2 AND NOT ({protected})"),
+                params![key, id],
+            ).map_err(|e| e.to_string())?;
+            id
+        } else {
+            self.insert_item(item)?
+        };
+        self.conn.execute(
+            &format!("UPDATE clipboard SET content = ?1, html_content = ?2, source_app = COALESCE(?3, source_app),
+                        char_count = ?4, sub_kind = ?5, text_key = ?6, item_order = {TOP_ORDER},
+                        updated_at = MAX(updated_at, ?7), last_copied_at = MAX(COALESCE(last_copied_at, 0), ?7),
+                        short_activity = CASE WHEN ?8 > 0 OR short_activity IS NOT NULL
+                                              THEN MAX(COALESCE(short_activity, 0), ?7) END,
+                        short_digits = CASE WHEN ?8 > 0 THEN ?8 ELSE short_digits END
+                      WHERE id = ?9"),
+            params![item.content, item.html_content, item.source_app, item.content.chars().count() as i64,
+                    sub_kind_of(item), key, activity, digits, id],
+        ).map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    pub fn set_short_policy(&mut self, policy: u8) {
+        self.short_policy = policy.min(2);
+    }
+
+    pub fn keep_short_number(&self, id: i64) -> Result<bool, String> {
+        self.conn.execute("UPDATE clipboard SET keep_short = 1 WHERE id = ? AND short_activity IS NOT NULL", [id])
+            .map(|changed| changed > 0).map_err(|e| e.to_string())
+    }
+
+    pub fn cleanup_short_numbers(&self, at: i64) -> Result<usize, String> {
+        if self.short_policy == 0 { return Ok(0); }
+        self.conn.execute(
+            &format!("DELETE FROM clipboard WHERE {UNPROTECTED} AND content_type = 'text' AND title IS NULL
+                AND keep_short = 0 AND short_activity <= ?1
+                AND length(content) = short_digits AND content NOT GLOB '*[^0-9]*'
+                AND NOT EXISTS(SELECT 1 FROM clipboard_metadata m WHERE m.item_id = clipboard.id)
+                AND ((short_digits = 6 AND paste_count <= 1) OR (?2 AND short_digits = 4 AND paste_count = 1))"),
+            params![at.saturating_sub(SHORT_NUMBER_IDLE_SECONDS), self.short_policy == 2],
+        ).map_err(|e| e.to_string())
+    }
+
     /// 存一次复制：记录、格式和超出 limit 的清理在一个事务里，只提交一次。
     /// 记录或格式写失败整条回滚；清理失败不影响这条记录。被清掉的图片文件在提交之后才删
     pub fn store_capture(
@@ -1104,7 +1218,11 @@ impl Database {
     ) -> Result<i64, String> {
         let tx = self.conn.unchecked_transaction()
             .map_err(|e| format!("保存失败: {}", e))?;
-        let id = self.insert_item(item)?;
+        let id = if item.content_type == "text" && item.title.is_none() {
+            self.store_text_capture(item)?
+        } else {
+            self.insert_item(item)?
+        };
         self.write_formats(id, formats)?;
         let removed_images = self.delete_old_items(limit).map(|(_, ids)| ids).unwrap_or_default();
         tx.commit().map_err(|e| format!("保存失败: {}", e))?;
@@ -1228,12 +1346,97 @@ impl Database {
         }
 
         // 按 item_order 升序取最旧的；查图片和删除用同一个条件，只删这些记录的图片
-        let oldest = format!("SELECT id FROM clipboard WHERE {UNPROTECTED} ORDER BY item_order ASC LIMIT ?1");
+        let oldest = format!("SELECT id FROM clipboard WHERE {UNPROTECTED} AND keep_short = 0 ORDER BY item_order ASC LIMIT ?1");
         let to_delete = total - limit;
         let image_ids = self.image_ids(&format!("SELECT image_id FROM clipboard WHERE id IN ({oldest})"), params![to_delete])?;
         let deleted = self.conn.execute(&format!("DELETE FROM clipboard WHERE id IN ({oldest})"), params![to_delete])
             .map_err(|e| format!("清理失败: {}", e))?;
         Ok((deleted as i64, image_ids))
+    }
+}
+
+#[cfg(test)]
+mod short_number_history_tests {
+    use super::*;
+
+    fn capture(db: &Database, content: &str) -> i64 {
+        db.store_capture(&PyClipboardItem::new(0, content.into(), "text".into()), &[], 0).unwrap()
+    }
+
+    #[test]
+    fn normalized_text_reuses_the_latest_row_and_takes_the_latest_formats() {
+        let db = Database::new(":memory:").unwrap();
+        let legacy_first = db.insert_item(&PyClipboardItem::new(0, "first\r\nsecond".into(), "text".into())).unwrap();
+        let legacy_latest = db.insert_item(&PyClipboardItem::new(0, "first\nsecond".into(), "text".into())).unwrap();
+        db.conn.execute("UPDATE clipboard SET updated_at = CASE WHEN id = ? THEN 10 ELSE 20 END", [legacy_first]).unwrap();
+        db.conn.execute("UPDATE clipboard SET paste_count = 1 WHERE id IN (?, ?)", params![legacy_first, legacy_latest]).unwrap();
+        let mut item = PyClipboardItem::new(0, "first\r\nsecond".into(), "text".into());
+        item.html_content = Some("<p>latest</p>".into());
+        let id = db.store_capture(&item, &[(13, "CF_UNICODETEXT".into(), vec![1, 2], false)], 0).unwrap();
+        assert_eq!(id, legacy_latest);
+        assert!(db.get_item_by_id(legacy_first).unwrap().is_none());
+        let stored = db.get_item_by_id(id).unwrap().unwrap();
+        assert_eq!(stored.html_content, item.html_content);
+        assert_eq!(stored.paste_count, 2);
+        assert!(stored.last_copied_at.is_some());
+        assert_eq!(capture(&db, r#""C:\work\a.txt""#), capture(&db, "C:/work/a.txt"));
+        assert_eq!(capture(&db, r"\\server\share\file"), capture(&db, "//server/share/file"));
+        assert_ne!(capture(&db, "  code"), capture(&db, "code"));
+        let file = db.insert_item(&PyClipboardItem::new(0, "C:/work/a.txt".into(), "file".into())).unwrap();
+        assert_ne!(file, capture(&db, "C:/work/a.txt"));
+    }
+
+    #[test]
+    fn cleanup_honors_policy_use_and_protection() {
+        let mut db = Database::new(":memory:").unwrap();
+        let legacy = capture(&db, "000001");
+        db.set_short_policy(2);
+        let unused = capture(&db, "000002");
+        let four_unused = capture(&db, "2026");
+        let four_used = capture(&db, "0832");
+        let reused = capture(&db, "000003");
+        let saved = capture(&db, "000004");
+        let pinned = capture(&db, "000005");
+        let recent = capture(&db, "000006");
+        db.increment_paste_count(four_used).unwrap();
+        db.increment_paste_count(reused).unwrap();
+        db.increment_paste_count(reused).unwrap();
+        assert!(db.keep_short_number(saved).unwrap());
+        assert_eq!(capture(&db, "000004"), saved);
+        db.toggle_pin(pinned).unwrap();
+        let at = now();
+        let cutoff = at - SHORT_NUMBER_IDLE_SECONDS;
+        db.conn.execute("UPDATE clipboard SET short_activity = ? WHERE short_activity IS NOT NULL AND id != ?", params![cutoff, recent]).unwrap();
+        assert!(db.get_item_by_id(legacy).unwrap().unwrap().short_expires_at.is_none());
+        assert!(db.get_item_by_id(four_unused).unwrap().unwrap().short_expires_at.is_none());
+        assert_eq!(db.get_item_by_id(four_used).unwrap().unwrap().short_expires_at, Some(at));
+        db.set_short_policy(0);
+        assert_eq!(db.cleanup_short_numbers(at).unwrap(), 0);
+        db.set_short_policy(1);
+        assert_eq!(db.cleanup_short_numbers(at).unwrap(), 1);
+        assert!(db.get_item_by_id(unused).unwrap().is_none());
+        db.set_short_policy(2);
+        assert_eq!(db.cleanup_short_numbers(at).unwrap(), 1);
+        assert!(db.get_item_by_id(four_used).unwrap().is_none());
+        for id in [legacy, four_unused, reused, saved, pinned, recent] {
+            assert!(db.get_item_by_id(id).unwrap().is_some(), "deleted {id}");
+        }
+    }
+
+    #[test]
+    fn copying_and_pasting_refresh_idle_age_without_using_metadata_time() {
+        let mut db = Database::new(":memory:").unwrap();
+        db.set_short_policy(1);
+        let id = capture(&db, "082431");
+        let old = now() - SHORT_NUMBER_IDLE_SECONDS;
+        db.conn.execute("UPDATE clipboard SET short_activity = ? WHERE id = ?", params![old, id]).unwrap();
+        assert_eq!(capture(&db, "082431"), id);
+        assert_eq!(db.cleanup_short_numbers(now()).unwrap(), 0);
+        db.conn.execute("UPDATE clipboard SET short_activity = ? WHERE id = ?", params![old, id]).unwrap();
+        db.increment_paste_count(id).unwrap();
+        assert_eq!(db.cleanup_short_numbers(now()).unwrap(), 0);
+        db.conn.execute("UPDATE clipboard SET short_activity = ?, updated_at = ? WHERE id = ?", params![old, now(), id]).unwrap();
+        assert_eq!(db.cleanup_short_numbers(now()).unwrap(), 1);
     }
 }
 

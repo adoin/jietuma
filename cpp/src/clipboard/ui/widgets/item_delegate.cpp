@@ -1,6 +1,7 @@
 #include "clipboard/ui/widgets/item_delegate.h"
 #include "clipboard/core/models.h"
 #include "core/logger.h"
+#include "core/i18n.h"
 #include "core/resource_manager.h"
 #include "core/ui_scale.h"
 #include "ui/fluent_lite/icons.h"
@@ -155,8 +156,11 @@ QString ClipboardItemDelegate::key_label(int row) const {
 
 QString ClipboardItemDelegate::meta_text(const ClipboardItem &item) const {
     // The source would cost the text a third of the line; the preview shows it.
-    if (!show_metadata_ || !item.created_at.isValid()) return {};
-    return row_time_text(item.created_at);
+    if (item.shows_short_expiry())
+        return i18n_tr("Expires %1", "ClipboardWindow").arg(item.short_expires_at.toLocalTime().date().toString("MM-dd"));
+    const auto date = item.last_copied_at.isValid() ? item.last_copied_at : item.created_at;
+    if (!show_metadata_ || !date.isValid()) return {};
+    return row_time_text(date);
 }
 
 int ClipboardItemDelegate::thumbnail_height(int row_height) const { return std::max(1, row_height - scaled(ROW_GAP) - 2 * scaled(THUMBNAIL_INSET)); }

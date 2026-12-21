@@ -3,6 +3,7 @@
 #include "core/logger.h"
 #include "core/native.h"
 #include "core/text_utils.h"
+#include "settings/tool_settings.h"
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -42,8 +43,17 @@ ClipboardItem ClipboardItem::from_json(const QJsonObject &object) {
     if (item.sub_kind == SUB_KIND_COLOR && jb_clipboard_parse_color(item.content.toUtf8().constData(), rgba)) item.color = QColor(rgba[0], rgba[1], rgba[2], rgba[3]);
     item.created_at = timestamp(object, "created_at");
     item.updated_at = timestamp(object, "updated_at");
+    item.last_copied_at = timestamp(object, "last_copied_at");
+    item.short_expires_at = timestamp(object, "short_expires_at");
     if (const auto group = object.value("group_id"); !group.isNull() && !group.isUndefined()) item.group_id = group.toInteger();
     return item;
+}
+
+bool ClipboardItem::shows_short_expiry() const {
+    if (!short_expires_at.isValid()) return false;
+    const auto *settings = get_tool_settings_manager();
+    return settings->get_clipboard_expire_short_numbers()
+        && (content.size() == 6 || settings->get_clipboard_expire_four_digits());
 }
 
 QString ClipboardItem::display_text() const {

@@ -9,6 +9,22 @@
 <context>
     <name>SettingsDialog</name>
     <message>
+        <source>Clean Up Idle Short Numbers</source>
+        <translation>Clean Up Idle Short Numbers</translation>
+    </message>
+    <message>
+        <source>Remove new 6-digit numbers after 15 days without a copy or clipboard history paste. Reused or saved items are kept.</source>
+        <translation>Remove new 6-digit numbers after 15 days without a copy or clipboard history paste. Reused or saved items are kept.</translation>
+    </message>
+    <message>
+        <source>Include 4-Digit Numbers</source>
+        <translation>Include 4-Digit Numbers</translation>
+    </message>
+    <message>
+        <source>Also clean up 4-digit numbers pasted once from clipboard history when short number cleanup is enabled.</source>
+        <translation>Also clean up 4-digit numbers pasted once from clipboard history when short number cleanup is enabled.</translation>
+    </message>
+    <message>
         <source>Search settings</source>
         <translation>Search settings</translation>
     </message>
@@ -2735,6 +2751,14 @@ Replace it?</translation>
 <!-- ========== Clipboard Window ========== -->
 <context>
     <name>ClipboardWindow</name>
+    <message>
+        <source>Expires %1</source>
+        <translation>Expires %1</translation>
+    </message>
+    <message>
+        <source>Keep Permanently</source>
+        <translation>Keep Permanently</translation>
+    </message>
     <message><source>Save Changes</source><translation>Save</translation></message>
     <message><source>Cancel</source><translation>Cancel</translation></message>
     <message><source>Plugin Settings</source><translation>Plugin Settings</translation></message>

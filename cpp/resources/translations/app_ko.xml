@@ -8,6 +8,22 @@
 <context>
     <name>SettingsDialog</name>
     <message>
+        <source>Clean Up Idle Short Numbers</source>
+        <translation>사용하지 않는 짧은 숫자 정리</translation>
+    </message>
+    <message>
+        <source>Remove new 6-digit numbers after 15 days without a copy or clipboard history paste. Reused or saved items are kept.</source>
+        <translation>새로 복사한 6자리 숫자를 15일간 사용하지 않으면 삭제합니다. 다시 사용하거나 저장한 항목은 유지합니다.</translation>
+    </message>
+    <message>
+        <source>Include 4-Digit Numbers</source>
+        <translation>4자리 숫자 포함</translation>
+    </message>
+    <message>
+        <source>Also clean up 4-digit numbers pasted once from clipboard history when short number cleanup is enabled.</source>
+        <translation>짧은 숫자 정리가 켜져 있으면 기록에서 한 번 붙여넣은 4자리 숫자도 정리합니다.</translation>
+    </message>
+    <message>
         <source>Search settings</source>
         <translation>설정 검색</translation>
     </message>
@@ -2813,6 +2829,14 @@ Replace it?</source>
 <!-- ========== Clipboard Window ========== -->
 <context>
     <name>ClipboardWindow</name>
+    <message>
+        <source>Expires %1</source>
+        <translation>%1 정리</translation>
+    </message>
+    <message>
+        <source>Keep Permanently</source>
+        <translation>영구 보관</translation>
+    </message>
     <message><source>Could not save plugin data.</source><translation>플러그인 데이터를 저장할 수 없습니다.</translation></message>
     <message><source>Could not prepare the backup.</source><translation>백업을 준비할 수 없습니다.</translation></message>
     <message><source>Keep this password; it cannot be recovered.</source><translation>암호는 복구할 수 없으므로 안전하게 보관하세요.</translation></message>

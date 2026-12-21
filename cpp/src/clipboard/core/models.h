@@ -55,6 +55,9 @@ struct ClipboardItem {
     std::optional<QColor> color;
     QDateTime created_at;
     QDateTime updated_at;
+    QDateTime last_copied_at;
+    QDateTime short_expires_at;
+    bool shows_short_expiry() const;
     // Only items read back from the database carry it; a just-captured item has none.
     std::optional<qint64> group_id;
 

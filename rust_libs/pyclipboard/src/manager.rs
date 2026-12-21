@@ -555,6 +555,18 @@ impl ClipboardManager {
     ///     limit: 最大记录数，0 表示不限制
     /// 
     /// 设置后，插入新记录时会自动清理超出限制的旧记录（保留置顶项）
+    pub fn set_short_number_policy(&self, policy: u8) {
+        self.db.lock().set_short_policy(policy);
+    }
+
+    pub fn cleanup_short_numbers(&self) -> Result<usize, String> {
+        self.db.lock().cleanup_short_numbers(chrono::Local::now().timestamp())
+    }
+
+    pub fn keep_short_number(&self, id: i64) -> Result<bool, String> {
+        self.db.lock().keep_short_number(id)
+    }
+
     pub fn set_history_limit(&self, limit: i64) {
         self.history_limit.store(limit, Ordering::Relaxed);
         HISTORY_LIMIT.store(limit, Ordering::Relaxed);
@@ -887,6 +899,12 @@ impl ClipboardManager {
                         let Ok(id) = db.store_capture(&main_item, &formats_to_store, limit) else {
                             return;
                         };
+                        if main_item.content_type == "text" {
+                            if let Ok(Some(stored)) = db.get_item_by_id(id) {
+                                main_item.last_copied_at = stored.last_copied_at;
+                                main_item.short_expires_at = stored.short_expires_at;
+                            }
+                        }
                         id
                     };
                     // 回调可能要拿绑定层的锁（Python 的 GIL），而持有它的线程可能正等着数据库锁，所以先放锁再回调

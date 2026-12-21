@@ -30,6 +30,8 @@ public:
     std::optional<QString> get_images_dir() const;
     // Passes the history limit (the backend trims on insert) and whether copies marked private are recorded.
     void apply_settings();
+    bool cleanup_short_numbers();
+    bool keep_short_number(qint64 id);
 
     // callback runs on the watcher thread for each recorded item.
     void start_monitoring(Callback callback = {});

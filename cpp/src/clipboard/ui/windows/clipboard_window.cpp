@@ -213,6 +213,13 @@ ClipboardWindow::ClipboardWindow(QWidget *parent)
     connect(controller, &ClipboardController::item_updated, this, [this](int row, const ClipboardItem &item) { on_item_updated(row, item); });
 
     connect(this, &ClipboardWindow::new_item_received, this, [this](const std::optional<ClipboardItem> &item) { controller->on_new_content(isVisible(), item); });
+    connect(this, &ClipboardWindow::item_pasted, this, [this](qint64 id) {
+        if (!isVisible() || !get_tool_settings_manager()->get_clipboard_expire_short_numbers()) return;
+        const auto item = get_item_data(id);
+        if (item && item->content_type == "text" && (item->content.size() == 6 || item->content.size() == 4)
+            && std::all_of(item->content.begin(), item->content.end(), [](QChar ch) { return ch >= u'0' && ch <= u'9'; }))
+            request_data_refresh("Short number usage");
+    });
     frameless_.is_draggable_area = [this](QObject *widget, const QPoint &) { return is_draggable_area(widget); };
     frameless_.init_frameless(this, 8);
 
@@ -1200,6 +1207,12 @@ void ClipboardWindow::show_item_context_menu(qint64 item_id, const QPoint &pos) 
     auto ctx = controller->build_context_menu_data(item_id);
     if (!ctx) return;
     if (const auto item = get_item_data(item_id)) {
+        if (item->shows_short_expiry()) {
+            MenuAction keep;
+            keep.key = "keep_short_number";
+            keep.label = "Keep Permanently";
+            ctx->actions.prepend(keep);
+        }
         MenuAction menu;
         menu.key = "plugin_actions";
         menu.label = "Plugins";
@@ -1302,6 +1315,9 @@ QMap<QString, std::function<void()>> ClipboardWindow::item_context_menu_handlers
 }
 
 std::function<void()> ClipboardWindow::resolve_item_context_menu_handler(qint64 item_id, const QString &action_key) {
+    if (action_key == "keep_short_number") return [this, item_id] {
+        if (ClipboardManager::instance().keep_short_number(item_id)) on_manage_data_changed();
+    };
     const QString metadata_prefix = "plugin_metadata_";
     if (action_key.startsWith(metadata_prefix)) return [this, item_id, id = action_key.mid(metadata_prefix.size())] {
         if (const auto item = get_item_data(item_id); item && plugins::edit_item_metadata(id, *item, manager, this)) request_data_refresh("Plugin metadata");

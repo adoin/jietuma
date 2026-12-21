@@ -100,6 +100,13 @@ QIcon create_app_icon() {
 
 MainApp::MainApp(int &argc, char **argv) : app(std::make_unique<QApplication>(argc, argv)) {
     app->setQuitOnLastWindowClosed(false);
+    auto *clipboard_cleanup = new QTimer(this);
+    clipboard_cleanup->setInterval(60 * 60 * 1000);
+    connect(clipboard_cleanup, &QTimer::timeout, this, [this] {
+        if (clipboard_manager && !update_preparing && clipboard_manager->cleanup_short_numbers() && clipboard_window)
+            clipboard_window->on_manage_data_changed();
+    });
+    clipboard_cleanup->start();
     // The reference also installs a main-thread Python garbage collector here; C++ has none.
 
     config_manager = get_tool_settings_manager();
@@ -550,6 +557,8 @@ void MainApp::on_settings_accepted(SettingsDialog *accepted_window) {
     }
     // The watcher runs without the window, so its settings apply even before the window was first opened.
     if (clipboard_manager) clipboard_manager->apply_settings();
+    if (clipboard_window && (saved.contains("clipboard_expire_short_numbers") || saved.contains("clipboard_expire_four_digits")))
+        clipboard_window->on_manage_data_changed();
     PinManager::instance()->refresh_all_appearance();
     const bool dialog_scale_changed = accepted_window->dialog_scale_changed();
     if (dialog_scale_changed) recreate_clipboard_manage_dialog();

@@ -5,6 +5,22 @@
 <context>
     <name>SettingsDialog</name>
     <message>
+        <source>Clean Up Idle Short Numbers</source>
+        <translation>清理閒置短數字</translation>
+    </message>
+    <message>
+        <source>Remove new 6-digit numbers after 15 days without a copy or clipboard history paste. Reused or saved items are kept.</source>
+        <translation>新複製的純 6 位數字閒置 15 天後清理，重複使用或已保留的項目除外。</translation>
+    </message>
+    <message>
+        <source>Include 4-Digit Numbers</source>
+        <translation>也清理 4 位數字</translation>
+    </message>
+    <message>
+        <source>Also clean up 4-digit numbers pasted once from clipboard history when short number cleanup is enabled.</source>
+        <translation>開啟短數字清理後，也清理從剪貼簿記錄貼上過一次的純 4 位數字。</translation>
+    </message>
+    <message>
         <source>Search settings</source>
         <translation>搜尋設定</translation>
     </message>
@@ -2861,6 +2877,14 @@ This adds V to the DisabledHotkeys registry value and preserves other disabled s
 </context>
 <context>
     <name>ClipboardWindow</name>
+    <message>
+        <source>Expires %1</source>
+        <translation>%1 清理</translation>
+    </message>
+    <message>
+        <source>Keep Permanently</source>
+        <translation>永久保留</translation>
+    </message>
     <message><source>Could not save plugin data.</source><translation>無法儲存外掛資料。</translation></message>
     <message><source>Could not prepare the backup.</source><translation>無法準備備份。</translation></message>
     <message><source>Keep this password; it cannot be recovered.</source><translation>請妥善保存密碼；遺失後無法找回。</translation></message>

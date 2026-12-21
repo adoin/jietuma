@@ -472,6 +472,7 @@ const std::set<QString> CLIPBOARD_BEHAVIOR_KEYS = {
     "clipboard_display_lines", "clipboard_image_size", "clipboard_hide_grouped_in_history", "clipboard_auto_paste",
     "clipboard_close_after_paste", "clipboard_move_to_top_on_paste", "clipboard_paste_with_html", "clipboard_multi_paste_order",
     "clipboard_multi_paste_keep_merged", "clipboard_record_private",
+    "clipboard_expire_short_numbers", "clipboard_expire_four_digits",
 };
 
 QString clipboard_separator_value(const SettingsDialog *dialog) {
@@ -512,6 +513,12 @@ QWidget *create_clipboard_page(SettingsDialog *dialog) {
                     "Copies from private browser windows and password managers are skipped by default. When on, they are recorded too, "
                     "passwords included, in plain text.",
                     "clipboard_record_private");
+    add_switch_card(dialog, grp_basic, FluentIcon::History, "Clean Up Idle Short Numbers",
+                    "Remove new 6-digit numbers after 15 days without a copy or clipboard history paste. Reused or saved items are kept.",
+                    "clipboard_expire_short_numbers");
+    add_switch_card(dialog, grp_basic, FluentIcon::History, "Include 4-Digit Numbers",
+                    "Also clean up 4-digit numbers pasted once from clipboard history when short number cleanup is enabled.",
+                    "clipboard_expire_four_digits");
 
     auto *position_card = new SettingCard(FluentIcon::Layout, dialog->tr_text("Window Position"), dialog->tr_text("Where the clipboard window appears when it opens"), grp_basic);
     auto *position_combo = new ComboBox(position_card);

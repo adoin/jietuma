@@ -10,6 +10,22 @@
 <context>
     <name>SettingsDialog</name>
     <message>
+        <source>Clean Up Idle Short Numbers</source>
+        <translation>使われていない短い数字を消去</translation>
+    </message>
+    <message>
+        <source>Remove new 6-digit numbers after 15 days without a copy or clipboard history paste. Reused or saved items are kept.</source>
+        <translation>新しくコピーした6桁の数字は15日間使われないと削除します。再利用・保存した項目は保持します。</translation>
+    </message>
+    <message>
+        <source>Include 4-Digit Numbers</source>
+        <translation>4桁の数字も対象にする</translation>
+    </message>
+    <message>
+        <source>Also clean up 4-digit numbers pasted once from clipboard history when short number cleanup is enabled.</source>
+        <translation>短い数字の消去が有効な場合、履歴から一度貼り付けた4桁の数字も対象にします。</translation>
+    </message>
+    <message>
         <source>Search settings</source>
         <translation>設定を検索</translation>
     </message>
@@ -2831,6 +2847,14 @@ Replace it?</source>
 <!-- ========== Clipboard Window ========== -->
 <context>
     <name>ClipboardWindow</name>
+    <message>
+        <source>Expires %1</source>
+        <translation>%1 に消去</translation>
+    </message>
+    <message>
+        <source>Keep Permanently</source>
+        <translation>常に保持</translation>
+    </message>
     <message><source>Could not save plugin data.</source><translation>プラグインのデータを保存できませんでした。</translation></message>
     <message><source>Could not prepare the backup.</source><translation>バックアップを準備できませんでした。</translation></message>
     <message><source>Keep this password; it cannot be recovered.</source><translation>パスワードは再取得できません。大切に保管してください。</translation></message>

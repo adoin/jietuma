@@ -169,6 +169,10 @@ private slots:
         auto *hide = qobject_cast<SwitchSettingCard *>(dialog.behavior_control("clipboard_hide_grouped_in_history"));
         auto *auto_paste = qobject_cast<SwitchSettingCard *>(dialog.behavior_control("clipboard_auto_paste"));
         auto *record_private = qobject_cast<SwitchSettingCard *>(dialog.behavior_control("clipboard_record_private"));
+        auto *short_numbers = qobject_cast<SwitchSettingCard *>(dialog.behavior_control("clipboard_expire_short_numbers"));
+        auto *four_digits = qobject_cast<SwitchSettingCard *>(dialog.behavior_control("clipboard_expire_four_digits"));
+        QVERIFY(short_numbers && four_digits);
+        QVERIFY(!short_numbers->isChecked() && !four_digits->isChecked());
         auto *separator = dialog.attr<QComboBox>("clipboard_separator_combo");
         auto *custom = dialog.attr<QLineEdit>("clipboard_separator_edit");
         QVERIFY(lines && hide && auto_paste && record_private && separator && custom);
@@ -178,11 +182,15 @@ private slots:
         hide->setChecked(true);
         auto_paste->setChecked(false);
         record_private->setChecked(true);
+        short_numbers->setChecked(true);
+        four_digits->setChecked(true);
         QVERIFY(dialog.apply_settings());
         QCOMPARE(config_->get_clipboard_display_lines(), 3);
         QVERIFY(config_->get_clipboard_hide_grouped_in_history());
         QVERIFY(!config_->get_clipboard_auto_paste());
         QVERIFY(config_->get_clipboard_record_private());
+        QVERIFY(config_->get_clipboard_expire_short_numbers());
+        QVERIFY(config_->get_clipboard_expire_four_digits());
         QVERIFY(dialog.saved_keys().contains("clipboard_display_lines"));
 
         // A separator outside the presets is typed beside Custom, \n for a line break.

@@ -295,6 +295,26 @@ pub unsafe extern "C" fn jb_clipboard_set_record_private(ptr: *const JbClipboard
     })
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn jb_clipboard_set_short_policy(ptr: *const JbClipboard, policy: u8) {
+    guard((), || {
+        if let Some(clipboard) = ptr.as_ref() {
+            clipboard.inner.set_short_number_policy(policy);
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jb_clipboard_cleanup_short_numbers(ptr: *const JbClipboard) -> i64 {
+    guard(-1, || ptr.as_ref().and_then(|clipboard| clipboard.inner.cleanup_short_numbers().ok())
+        .map_or(-1, |count| count as i64))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jb_clipboard_keep_short_number(ptr: *const JbClipboard, id: i64) -> bool {
+    guard(false, || ptr.as_ref().is_some_and(|clipboard| clipboard.inner.keep_short_number(id).unwrap_or(false)))
+}
+
 /// No lock to take before the item callback, unlike the Python binding's GIL.
 fn run_callback(call: &mut dyn FnMut()) {
     call();

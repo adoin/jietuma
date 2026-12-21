@@ -170,7 +170,25 @@ void ClipboardManager::apply_settings() {
     const qint64 limit = history_limit();
     jb_clipboard_set_history_limit(backend.get(), limit);
     log_info(T("历史限制设置为: {limit}", {{"limit", limit}}), "Clipboard");
-    jb_clipboard_set_record_private(backend.get(), get_tool_settings_manager()->get_clipboard_record_private());
+    const auto *settings = get_tool_settings_manager();
+    jb_clipboard_set_record_private(backend.get(), settings->get_clipboard_record_private());
+    const uint8_t policy = !settings->get_clipboard_expire_short_numbers() ? 0
+        : settings->get_clipboard_expire_four_digits() ? 2 : 1;
+    jb_clipboard_set_short_policy(backend.get(), policy);
+    if (policy) cleanup_short_numbers();
+}
+
+bool ClipboardManager::cleanup_short_numbers() {
+    const auto current = backend();
+    if (!current) return false;
+    const auto removed = jb_clipboard_cleanup_short_numbers(current.get());
+    if (removed < 0) log_warning("Could not clean up expired short numbers.", "Clipboard");
+    return removed > 0;
+}
+
+bool ClipboardManager::keep_short_number(qint64 id) {
+    const auto current = backend();
+    return current && jb_clipboard_keep_short_number(current.get(), id);
 }
 
 void ClipboardManager::on_native_item(const char *item_json, void *user) {
